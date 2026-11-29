@@ -1,0 +1,446 @@
+name: Build APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create project files
+        shell: bash
+        run: |
+          set -e
+          rm -rf app settings.gradle.kts build.gradle.kts gradle.properties
+          mkdir -p "$(dirname 'settings.gradle.kts')"
+          cat > 'settings.gradle.kts' <<'EOF_0_END'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GameScreenReader"
+          include(":app")
+          EOF_0_END
+          mkdir -p "$(dirname 'build.gradle.kts')"
+          cat > 'build.gradle.kts' <<'EOF_1_END'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF_1_END
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'EOF_2_END'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_2_END
+          mkdir -p "$(dirname 'app/build.gradle.kts')"
+          cat > 'app/build.gradle.kts' <<'EOF_3_END'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.trythis.gamescreenreader"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.trythis.gamescreenreader"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          dependencies {
+              implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
+          }
+          EOF_3_END
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_4_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Game Screen Reader"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".ReaderService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+
+              </application>
+          </manifest>
+          EOF_4_END
+          mkdir -p "$(dirname 'app/src/main/java/com/trythis/gamescreenreader/MainActivity.kt')"
+          cat > 'app/src/main/java/com/trythis/gamescreenreader/MainActivity.kt' <<'EOF_5_END'
+          package com.trythis.gamescreenreader
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              private val reqProjection = 1
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(48, 160, 48, 48)
+                  }
+                  val info = TextView(this).apply {
+                      textSize = 16f
+                      text = "Kaise use karein:\n\n" +
+                          "1. Pehle game kholein aur sahi orientation mein layein.\n" +
+                          "2. Is app mein 'Shuru karein' dabayein, permissions dein.\n" +
+                          "3. Game par narangi frame aayega. Use dialogue box par drag karein; " +
+                          "neeche-daayein kone se size badlein.\n" +
+                          "4. Upar-daayein 'Padhna shuru' dabayein. Ab sirf us frame ka Hindi text bola jayega.\n" +
+                          "5. Area badalna ho to 'Area badlein' dabayein."
+                  }
+                  val start = Button(this).apply {
+                      text = "Shuru karein"
+                      setOnClickListener { begin() }
+                  }
+                  root.addView(info)
+                  root.addView(start)
+                  setContentView(root)
+              }
+
+              private fun begin() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "'Display over other apps' permission dein, phir wapas aayein", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                      return
+                  }
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  startActivityForResult(mpm.createScreenCaptureIntent(), reqProjection)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqProjection && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, ReaderService::class.java)
+                          .putExtra("code", resultCode)
+                          .putExtra("data", data)
+                      startForegroundService(i)
+                      finish()
+                  }
+              }
+          }
+          EOF_5_END
+          mkdir -p "$(dirname 'app/src/main/java/com/trythis/gamescreenreader/ReaderService.kt')"
+          cat > 'app/src/main/java/com/trythis/gamescreenreader/ReaderService.kt' <<'EOF_6_END'
+          package com.trythis.gamescreenreader
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.speech.tts.TextToSpeech
+          import android.util.DisplayMetrics
+          import android.view.Gravity
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.Toast
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.text.TextRecognition
+          import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
+          import java.util.Locale
+
+          class ReaderService : Service(), TextToSpeech.OnInitListener {
+
+              private lateinit var wm: WindowManager
+              private val handler = Handler(Looper.getMainLooper())
+              private val recognizer by lazy {
+                  TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+              }
+
+              private var projection: MediaProjection? = null
+              private var reader: ImageReader? = null
+              private var vDisplay: VirtualDisplay? = null
+              private var tts: TextToSpeech? = null
+              private var ttsReady = false
+
+              private var regionView: RegionView? = null
+              private lateinit var regionLp: WindowManager.LayoutParams
+              private var controlView: LinearLayout? = null
+              private lateinit var toggleBtn: Button
+              private var baseFlags = 0
+
+              private var capW = 0
+              private var capH = 0
+              private var capDpi = 0
+              private var lastFrame: Bitmap? = null
+
+              private var reading = false
+              private var readingSince = 0L
+              private var busy = false
+              private var pending = ""
+              private var spoken = ""
+
+              override fun onCreate() {
+                  super.onCreate()
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+                  startForegroundNotif()
+
+                  val code = intent?.getIntExtra("code", 0) ?: 0
+                  @Suppress("DEPRECATION")
+                  val data = intent?.getParcelableExtra<Intent>("data")
+                  if (data == null) { stopSelf(); return START_NOT_STICKY }
+
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  projection = mpm.getMediaProjection(code, data)
+                  projection?.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() { stopSelf() }
+                  }, handler)
+
+                  val dm = realMetrics()
+                  capW = dm.widthPixels; capH = dm.heightPixels; capDpi = dm.densityDpi
+                  reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+                  vDisplay = projection!!.createVirtualDisplay(
+                      "hindi-reader", capW, capH, capDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                      reader!!.surface, null, handler
+                  )
+
+                  tts = TextToSpeech(this, this)
+                  setupOverlays()
+                  handler.postDelayed(loop, 1000)
+                  return START_NOT_STICKY
+              }
+
+              @Suppress("DEPRECATION")
+              private fun realMetrics(): DisplayMetrics =
+                  DisplayMetrics().also { wm.defaultDisplay.getRealMetrics(it) }
+
+              private fun startForegroundNotif() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("reader", "Reader", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val stopPi = PendingIntent.getService(
+                      this, 0, Intent(this, ReaderService::class.java).setAction("STOP"),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n = Notification.Builder(this, "reader")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("Game Screen Reader chal raha hai")
+                      .setContentText("Rokne ke liye yahan tap karein")
+                      .setContentIntent(stopPi)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              private fun setupOverlays() {
+                  val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+                  regionLp = WindowManager.LayoutParams(
+                      capW / 2, capH / 6, type, baseFlags, PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = capW / 4
+                      y = capH * 2 / 3
+                  }
+                  regionView = RegionView(this, wm, regionLp).also { wm.addView(it, regionLp) }
+
+                  toggleBtn = Button(this).apply {
+                      text = "▶ Padhna shuru"
+                      setOnClickListener {
+                          reading = !reading
+                          applyMode()
+                      }
+                  }
+                  val stopBtn = Button(this).apply {
+                      text = "✕"
+                      setOnClickListener { stopSelf() }
+                  }
+                  controlView = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      addView(toggleBtn)
+                      addView(stopBtn)
+                  }
+                  val controlLp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.END
+                      y = 120
+                  }
+                  wm.addView(controlView, controlLp)
+              }
+
+              private fun applyMode() {
+                  val rv = regionView ?: return
+                  rv.editMode = !reading
+                  regionLp.flags = if (reading) baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else baseFlags
+                  wm.updateViewLayout(rv, regionLp)
+                  toggleBtn.text = if (reading) "⏸ Area badlein" else "▶ Padhna shuru"
+                  pending = ""; spoken = ""
+                  if (reading) readingSince = SystemClock.uptimeMillis() else tts?.stop()
+              }
+
+              private val loop = object : Runnable {
+                  override fun run() {
+                      try { tick() } catch (_: Exception) { }
+                      handler.postDelayed(this, 700)
+                  }
+              }
+
+              private fun ensureCaptureSize() {
+                  val dm = realMetrics()
+                  if (dm.widthPixels == capW && dm.heightPixels == capH) return
+                  capW = dm.widthPixels; capH = dm.heightPixels; capDpi = dm.densityDpi
+                  reader?.close()
+                  reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+                  vDisplay?.resize(capW, capH, capDpi)
+                  vDisplay?.surface = reader!!.surface
+                  lastFrame?.recycle(); lastFrame = null
+              }
+
+              private fun pullFrame() {
+                  val img = reader?.acquireLatestImage() ?: return
+                  try {
+                      val plane = img.planes[0]
+                      val bmp = Bitmap.createBitmap(
+                          plane.rowStride / plane.pixelStride, img.height, Bitmap.Config.ARGB_8888
+                      )
+                      bmp.copyPixelsFromBuffer(plane.buffer)
+                      lastFrame?.recycle()
+                      lastFrame = bmp
+                  } finally {
+                      img.close()
+                  }
+              }
+
+              private fun tick() {
+                  ensureCaptureSize()
+                  pullFrame()
+                  if (!reading || busy) return
+                  if (SystemClock.uptimeMillis() - readingSince < 900) return
+                  val frame = lastFrame ?: return
+
+                  val inset = RegionView.BORDER.toInt() + 2
+                  val x = (regionLp.x + inset).coerceIn(0, frame.width - 1)
+                  val y = (regionLp.y + inset).coerceIn(0, frame.height - 1)
+                  val w = minOf(regionLp.width - 2 * inset, frame.width - x)
+                  val h = minOf(regionLp.height - 2 * inset, frame.height - y)
+                  if (w < 20 || h < 20) return
+
+                  val crop = Bitmap.createBitmap(frame, x, y, w, h)
+                  busy = true
+                  recognizer.process(InputImage.fromBitmap(crop, 0))
+                      .addOnSuccessListener { onText(it.text) }
+                      .addOnCompleteListener { busy = false; crop.recycle() }
+              }
+
+              /** Speak only when the text is stable for two scans and different from what was last spoken. */
+              private fun onText(raw: String) {
+                  val t = raw.replace(Regex("\\s+"), " ").trim()
+                  if (t.length < 2) { pending = ""; spoken = ""; return }
+                  if (t == pending) {
+                      if (t != spoken) {
+                          spoken = t
+                          if (ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "line")
+                      }
+                  } else {
+                      pending = t
+                  }
+              }
+
+              override fun onInit(status: Int) {
+                  if (status != TextToSpeech.SUCCESS) return
+                  val r = tts?.setLanguage(Locale("hi", "IN"))
+                  if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                      Toast.makeText(
+                          this, "Hindi voice nahi mili. Settings > Text-to-speech mein Hindi install karein.",
+                          Toast.LENGTH_LONG
+                      ).show()
+                  } else {
+                      ttsReady = true
+                  }
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  try { regionView?.let { wm.removeView(it) } } catch (_: Exception) { }
+                  try { controlView?.let { wm.removeView(it) } } catch (_: Exception) { }
+                  vDisplay?.release(
